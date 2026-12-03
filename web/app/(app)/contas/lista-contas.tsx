@@ -11,13 +11,20 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ActionMenu, type ActionMenuItem } from '@/components/ui/action-menu'
 import { SortableTableHead } from '@/components/ui/sortable-table-head'
-import { ENCERRADAS, PREFIXO_CONFERIR, STATUS_LABEL, type ContaAPI, type Conta } from './tipos'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  ENCERRADAS, PREFIXO_CONFERIR, PROPRIEDADES, STATUS_LABEL,
+  type ContaAPI, type Conta, type Propriedade,
+} from './tipos'
 import { categoriaLabel } from '@/lib/centro-custo'
 
 // Declarado aqui (não em page.tsx) para não duplicar a mesma verdade em dois
 // lugares — page.tsx importa este tipo de volta, mesmo padrão que `fmtBRL`
 // já segue neste arquivo.
-export type SortColuna = 'fornecedor' | 'descricao' | 'vencimento' | 'valor' | 'categoria'
+export type SortColuna = 'fornecedor' | 'descricao' | 'vencimento' | 'valor' | 'categoria' | 'propriedade'
+
+// Valor interno do "sem marcação" no seletor: o Select não aceita null como item.
+const SEM_PROPRIEDADE = 'nenhuma'
 
 type Props = {
   contas:          ContaAPI[]
@@ -28,6 +35,7 @@ type Props = {
   onEditarValor:   (c: ContaAPI) => void
   onEditar:        (c: ContaAPI) => void
   onInformarData:  (c: ContaAPI) => void
+  onAlterarPropriedade: (c: ContaAPI, propriedade: Propriedade | null) => void
   sortColuna:      SortColuna
   sortDirecao:     'asc' | 'desc'
   onSort:          (coluna: SortColuna) => void
@@ -54,7 +62,7 @@ const STATUS_STYLE: Record<Conta['status'], string> = {
   dispensada: 'bg-gray-100 text-gray-600 border-gray-200',
 }
 
-export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditarValor, onEditar, onInformarData, sortColuna, sortDirecao, onSort }: Props) {
+export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditarValor, onEditar, onInformarData, onAlterarPropriedade, sortColuna, sortDirecao, onSort }: Props) {
   const [notasExpandidas, setNotasExpandidas] = useState<Set<string>>(new Set())
 
   function toggleNota(chave: string) {
@@ -97,6 +105,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
           <SortableTableHead className="w-[110px]" ativo={sortColuna === 'vencimento'} direcao={sortDirecao} onClick={() => onSort('vencimento')}>Vencimento</SortableTableHead>
           <SortableTableHead className="w-[150px] text-right" numeric ativo={sortColuna === 'valor'} direcao={sortDirecao} onClick={() => onSort('valor')}>Valor</SortableTableHead>
           <SortableTableHead className="w-[140px]" ativo={sortColuna === 'categoria'} direcao={sortDirecao} onClick={() => onSort('categoria')}>Categoria</SortableTableHead>
+          <SortableTableHead className="w-[110px]" ativo={sortColuna === 'propriedade'} direcao={sortDirecao} onClick={() => onSort('propriedade')}>MG / TJ</SortableTableHead>
           <TableHead className="w-[110px]">Status</TableHead>
           <TableHead className="w-[60px]" />
         </TableRow>
@@ -104,7 +113,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
       <TableBody>
         {contas.length === 0 ? (
           <TableRow>
-            <TableCell colSpan={7} className="text-center text-muted-foreground py-10">
+            <TableCell colSpan={8} className="text-center text-muted-foreground py-10">
               Nenhuma conta para este filtro.
             </TableCell>
           </TableRow>
@@ -213,6 +222,30 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
                     {conta.categoria ? categoriaLabel(conta.categoria) : 'Sem categoria'}
                   </Badge>
                 </TableCell>
+                {/* Sem gate de status: conta já paga também precisa ser marcada — é
+                    justamente ela que vai para o Excel. Grava na hora, sem diálogo. */}
+                <TableCell>
+                  <Select
+                    value={conta.propriedade ?? SEM_PROPRIEDADE}
+                    onValueChange={v => onAlterarPropriedade(
+                      conta,
+                      v === 'MG' || v === 'TJ' ? v : null,
+                    )}
+                  >
+                    <SelectTrigger
+                      className="w-[84px] h-8 text-sm"
+                      aria-label={`MG ou TJ — ${conta.descricao}`}
+                    >
+                      <SelectValue>
+                        {conta.propriedade ?? <span className="text-muted-foreground">—</span>}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={SEM_PROPRIEDADE}>—</SelectItem>
+                      {PROPRIEDADES.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </TableCell>
                 <TableCell>
                   <Badge variant="outline" className={`text-xs ${STATUS_STYLE[conta.status]}`}>
                     {STATUS_LABEL[conta.status]}
@@ -246,6 +279,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
           const algumEstimado = grupo.contas.some(c => c.valor_estimado)
           const todosSemValor = grupo.contas.every(c => c.valor === null)
           const algumSemValor = !todosSemValor && grupo.contas.some(c => c.valor === null)
+          const propriedadesGrupo = Array.from(new Set(grupo.contas.map(c => c.propriedade)))
           const categoriasGrupo = Array.from(new Set(
             grupo.contas.map(c => c.categoria ? categoriaLabel(c.categoria) : 'Sem categoria'),
           ))
@@ -301,6 +335,13 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
                       <Badge key={c} variant="outline" className="text-xs">{c}</Badge>
                     ))}
                   </div>
+                </TableCell>
+                {/* Linha-resumo: só mostra o valor quando os boletos concordam.
+                    Para marcar, expanda o grupo — cada boleto tem o seu seletor. */}
+                <TableCell className="text-sm text-muted-foreground">
+                  {propriedadesGrupo.length === 1
+                    ? (propriedadesGrupo[0] ?? '—')
+                    : 'vários'}
                 </TableCell>
                 <TableCell>
                   <Badge variant="outline" className={`text-xs ${STATUS_STYLE[primeira.status]}`}>
