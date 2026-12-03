@@ -6,6 +6,11 @@
 // lista-contas.tsx. Duas pontas se importando uma da outra quebra de um jeito
 // confuso de diagnosticar (ver Step 1 do brief da Task 8).
 
+// As duas propriedades da família. Repetido no schema da API (edicaoSchema em
+// api/src/routes/contas.ts) e no CHECK da migration 014 — os três PRECISAM mudar juntos.
+export const PROPRIEDADES = ['MG', 'TJ'] as const
+export type Propriedade = typeof PROPRIEDADES[number]
+
 export type Conta = {
   id: string
   descricao: string
@@ -30,6 +35,9 @@ export type ContaAPI = Conta & {
   lancamento_id: string | null
   numero_parcela: number | null
   total_parcelas: number | null
+  // De qual propriedade é a conta. null = o dono ainda não marcou. Alimenta a
+  // coluna CC do Excel (ver linhasLivroCaixa em exportar.ts).
+  propriedade: Propriedade | null
   created_at: string
   contas_recorrentes: { avisar_dias_antes: number; periodicidade: string } | null
   // Número da nota fiscal que originou a conta — vem do join com notas_fiscais

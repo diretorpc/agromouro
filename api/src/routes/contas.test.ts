@@ -156,3 +156,33 @@ describe('PATCH /contas/:id — comportamento preservado pra conta aberta/estima
     expect(res.body.fornecedor).toBe('CEMIG')
   })
 })
+
+describe('PATCH /contas/:id — propriedade (MG ou TJ)', () => {
+  const handler = pegarHandler('patch', '/:id')
+
+  it('grava TJ em conta paga sem mexer no status nem no valor', async () => {
+    const { req, res, next } = criarReqRes('conta-paga-1', { propriedade: 'TJ' })
+    await handler(req, res, next)
+
+    expect(next).not.toHaveBeenCalled()
+    expect(res.body.propriedade).toBe('TJ')
+    expect(res.body.status).toBe('paga')
+    expect(res.body.valor).toBe(912.35)
+  })
+
+  it('null desmarca a propriedade', async () => {
+    estadoBanco.contas_a_pagar[0].propriedade = 'MG'
+    const { req, res } = criarReqRes('conta-paga-1', { propriedade: null })
+    await handler(req, res, vi.fn())
+
+    expect(res.body.propriedade).toBeNull()
+  })
+
+  it('recusa valor fora de MG/TJ com 400, sem gravar', async () => {
+    const { req, res } = criarReqRes('conta-paga-1', { propriedade: 'SP' })
+    await handler(req, res, vi.fn())
+
+    expect(res.statusCode).toBe(400)
+    expect(estadoBanco.contas_a_pagar[0].propriedade).toBeUndefined()
+  })
+})

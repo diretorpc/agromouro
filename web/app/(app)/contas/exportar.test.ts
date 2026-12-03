@@ -22,6 +22,7 @@ function conta(over: Partial<ContaAPI> = {}): ContaAPI {
     lancamento_id: 'l1',
     numero_parcela: null,
     total_parcelas: null,
+    propriedade: null,
     created_at: '2026-08-01T10:00:00Z',
     contas_recorrentes: { avisar_dias_antes: 3, periodicidade: 'mensal' },
     notas_fiscais: null,
@@ -499,6 +500,15 @@ describe('linhasLivroCaixa', () => {
   // O modelo usa 'MG' / 'TJ'; o banco guarda minúsculo.
   it('o centro de custo é o código da fazenda em maiúscula', () => {
     expect(linha(conta(), 'tejuco').centroCusto).toBe('TEJUCO')
+  })
+
+  it('a marcação MG/TJ da conta manda sobre o código da fazenda', () => {
+    expect(linha(conta({ propriedade: 'TJ' }), 'mg').centroCusto).toBe('TJ')
+    expect(linha(conta({ propriedade: 'MG' }), 'tejuco').centroCusto).toBe('MG')
+  })
+
+  it('conta marcada sai com a marcação mesmo sem fazenda carregada', () => {
+    expect(linha(conta({ propriedade: 'TJ' }), null).centroCusto).toBe('TJ')
   })
 
   it('sem fazenda, o centro de custo fica vazio', () => {

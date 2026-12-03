@@ -26,7 +26,7 @@ import { FormularioContaFixa } from './formulario-conta-fixa'
 import { FormularioContaAvulsa } from './formulario-conta-avulsa'
 import { DialogoVencimento } from './dialogo-vencimento'
 import { ListaContas, fmtBRL, fmtDate, type SortColuna } from './lista-contas'
-import { ENCERRADAS, PREFIXO_CONFERIR, type Conta, type ContaAPI } from './tipos'
+import { ENCERRADAS, PREFIXO_CONFERIR, type Conta, type ContaAPI, type Propriedade } from './tipos'
 import {
   contaBateFiltro, contaBateMes, contaBateTipo, mesDaConta, FILTROS, FILTROS_TIPO,
   type FiltroStatus, type FiltroTipo,
@@ -124,6 +124,7 @@ function compararContasPorColuna(a: ContaAPI, b: ContaAPI, coluna: SortColuna, d
     case 'vencimento': cmp = (a.vencimento ?? '').localeCompare(b.vencimento ?? ''); break
     case 'valor':      cmp = (a.valor ?? 0) - (b.valor ?? 0); break
     case 'categoria':  cmp = (a.categoria ?? 'Sem categoria').localeCompare(b.categoria ?? 'Sem categoria'); break
+    case 'propriedade': cmp = (a.propriedade ?? '').localeCompare(b.propriedade ?? ''); break
   }
   return direcao === 'asc' ? cmp : -cmp
 }
@@ -202,6 +203,27 @@ export default function ContasPage() {
   }
 
   useEffect(() => { load() }, [])
+
+  // Marcar MG/TJ na própria tabela. Grava na hora e atualiza SÓ aquela linha em
+  // memória — recarregar a lista inteira a cada clique faria a tabela piscar e
+  // perder a posição de rolagem de quem está marcando 200 contas seguidas.
+  // Se a gravação falhar, a linha volta ao valor anterior: tela que mostra "TJ"
+  // sem ter gravado engana quem exporta depois.
+  const [erroPropriedade, setErroPropriedade] = useState<string | null>(null)
+
+  async function handleAlterarPropriedade(conta: ContaAPI, propriedade: Propriedade | null) {
+    if (conta.propriedade === propriedade) return
+    setErroPropriedade(null)
+    const anterior = conta.propriedade
+    setContas(cs => cs.map(c => c.id === conta.id ? { ...c, propriedade } : c))
+    try {
+      await api.patch(`/contas/${conta.id}`, { propriedade })
+    } catch (err) {
+      console.error('[Contas] Erro ao gravar MG/TJ:', { contaId: conta.id, propriedade, err })
+      setContas(cs => cs.map(c => c.id === conta.id ? { ...c, propriedade: anterior } : c))
+      setErroPropriedade('Não foi possível gravar MG/TJ nessa conta. Tente novamente.')
+    }
+  }
 
   // Mesmo endpoint que a aba Controle usa (POST /controle/documentos) — não
   // criar rota nova aqui. Dois caminhos para o mesmo arquivo é como uma trava
@@ -597,6 +619,12 @@ export default function ContasPage() {
         </p>
       ))}
 
+      {erroPropriedade && (
+        <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
+          {erroPropriedade}
+        </p>
+      )}
+
       {erroExport && (
         <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
           {erroExport}
@@ -759,6 +787,7 @@ export default function ContasPage() {
             onEditarValor={abrirValorDialog}
             onEditar={abrirEditDialog}
             onInformarData={setDataDialog}
+            onAlterarPropriedade={handleAlterarPropriedade}
             sortColuna={sortColuna}
             sortDirecao={sortDirecao}
             onSort={handleSort}

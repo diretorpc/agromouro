@@ -15,6 +15,7 @@ function conta(over: Partial<ContaAPI> = {}): ContaAPI {
     vencimento: '2026-08-10', valor: 100, valor_estimado: false, status: 'aberta',
     data_pagamento: null, valor_pago: null, observacao: null, nota_fiscal_id: null,
     lancamento_id: null, numero_parcela: null, total_parcelas: null,
+    propriedade: null,
     created_at: '2026-08-01T10:00:00Z', contas_recorrentes: null, notas_fiscais: null,
     ...over,
   }
