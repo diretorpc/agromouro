@@ -7,8 +7,8 @@
 // confuso de diagnosticar (ver Step 1 do brief da Task 8).
 
 // As duas propriedades da família. Repetido no schema da API (edicaoSchema em
-// api/src/routes/contas.ts) e no CHECK da migration 014 — os três PRECISAM mudar juntos.
-export const PROPRIEDADES = ['MG', 'TJ'] as const
+// api/src/routes/contas.ts) e no CHECK das migrations 014/015 — os três PRECISAM mudar juntos.
+export const PROPRIEDADES = ['MG', 'TJ', 'MT'] as const
 export type Propriedade = typeof PROPRIEDADES[number]
 
 export type Conta = {

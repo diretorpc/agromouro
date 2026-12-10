@@ -178,7 +178,14 @@ describe('PATCH /contas/:id — propriedade (MG ou TJ)', () => {
     expect(res.body.propriedade).toBeNull()
   })
 
-  it('recusa valor fora de MG/TJ com 400, sem gravar', async () => {
+  it('grava MT', async () => {
+    const { req, res } = criarReqRes('conta-paga-1', { propriedade: 'MT' })
+    await handler(req, res, vi.fn())
+
+    expect(res.body.propriedade).toBe('MT')
+  })
+
+  it('recusa valor fora de MG/TJ/MT com 400, sem gravar', async () => {
     const { req, res } = criarReqRes('conta-paga-1', { propriedade: 'SP' })
     await handler(req, res, vi.fn())
 

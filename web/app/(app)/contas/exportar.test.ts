@@ -507,6 +507,10 @@ describe('linhasLivroCaixa', () => {
     expect(linha(conta({ propriedade: 'MG' }), 'tejuco').centroCusto).toBe('MG')
   })
 
+  it('MT sai como MT', () => {
+    expect(linha(conta({ propriedade: 'MT' }), 'mg').centroCusto).toBe('MT')
+  })
+
   it('conta marcada sai com a marcação mesmo sem fazenda carregada', () => {
     expect(linha(conta({ propriedade: 'TJ' }), null).centroCusto).toBe('TJ')
   })
