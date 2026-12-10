@@ -70,7 +70,7 @@ const edicaoSchema = z.object({
   categoria:  z.string().nullable().optional(),
   observacao: z.string().nullable().optional(),
   // De qual propriedade é a conta (coluna do Excel / livro caixa). null = desmarcar.
-  propriedade: z.enum(['MG', 'TJ']).nullable().optional(),
+  propriedade: z.enum(['MG', 'TJ', 'MT']).nullable().optional(),
 })
 
 const pagamentoSchema = z.object({

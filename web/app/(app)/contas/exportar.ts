@@ -449,7 +449,7 @@ export function linhasLivroCaixa(contas: ContaAPI[], fazenda: string | null): Li
     // origem sempre grava positivo — se um dia gravar negativo, o resultado
     // aqui não muda.
     valor: c.valor === null ? null : -Math.abs(c.valor),
-    // A marcação MG/TJ da própria conta manda; o código da fazenda ativa é só o
+    // A marcação MG/TJ/MT da própria conta manda; o código da fazenda ativa é só o
     // plano B para conta ainda não marcada (comportamento de antes da coluna
     // existir). Sem isso, a coluna da tela não chegaria ao Excel.
     centroCusto: c.propriedade ?? centroCusto,

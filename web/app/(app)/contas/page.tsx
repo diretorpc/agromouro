@@ -219,9 +219,9 @@ export default function ContasPage() {
     try {
       await api.patch(`/contas/${conta.id}`, { propriedade })
     } catch (err) {
-      console.error('[Contas] Erro ao gravar MG/TJ:', { contaId: conta.id, propriedade, err })
+      console.error('[Contas] Erro ao gravar propriedade:', { contaId: conta.id, propriedade, err })
       setContas(cs => cs.map(c => c.id === conta.id ? { ...c, propriedade: anterior } : c))
-      setErroPropriedade('Não foi possível gravar MG/TJ nessa conta. Tente novamente.')
+      setErroPropriedade('Não foi possível gravar a propriedade (MG/TJ/MT) nessa conta. Tente novamente.')
     }
   }
 

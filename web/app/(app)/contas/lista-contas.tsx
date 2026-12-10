@@ -105,7 +105,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
           <SortableTableHead className="w-[110px]" ativo={sortColuna === 'vencimento'} direcao={sortDirecao} onClick={() => onSort('vencimento')}>Vencimento</SortableTableHead>
           <SortableTableHead className="w-[150px] text-right" numeric ativo={sortColuna === 'valor'} direcao={sortDirecao} onClick={() => onSort('valor')}>Valor</SortableTableHead>
           <SortableTableHead className="w-[140px]" ativo={sortColuna === 'categoria'} direcao={sortDirecao} onClick={() => onSort('categoria')}>Categoria</SortableTableHead>
-          <SortableTableHead className="w-[110px]" ativo={sortColuna === 'propriedade'} direcao={sortDirecao} onClick={() => onSort('propriedade')}>MG / TJ</SortableTableHead>
+          <SortableTableHead className="w-[110px]" ativo={sortColuna === 'propriedade'} direcao={sortDirecao} onClick={() => onSort('propriedade')}>Propriedade</SortableTableHead>
           <TableHead className="w-[110px]">Status</TableHead>
           <TableHead className="w-[60px]" />
         </TableRow>
@@ -229,12 +229,12 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
                     value={conta.propriedade ?? SEM_PROPRIEDADE}
                     onValueChange={v => onAlterarPropriedade(
                       conta,
-                      v === 'MG' || v === 'TJ' ? v : null,
+                      PROPRIEDADES.find(p => p === v) ?? null,
                     )}
                   >
                     <SelectTrigger
                       className="w-[84px] h-8 text-sm"
-                      aria-label={`MG ou TJ — ${conta.descricao}`}
+                      aria-label={`Propriedade — ${conta.descricao}`}
                     >
                       <SelectValue>
                         {conta.propriedade ?? <span className="text-muted-foreground">—</span>}
