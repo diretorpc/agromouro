@@ -26,7 +26,7 @@ import { FormularioContaFixa } from './formulario-conta-fixa'
 import { FormularioContaAvulsa } from './formulario-conta-avulsa'
 import { DialogoVencimento } from './dialogo-vencimento'
 import { ListaContas, fmtBRL, fmtDate, type SortColuna } from './lista-contas'
-import { ENCERRADAS, PREFIXO_CONFERIR, type Conta, type ContaAPI, type Propriedade } from './tipos'
+import { ENCERRADAS, PREFIXO_CONFERIR, type Conta, type ContaAPI, type FormaPagamento, type Propriedade } from './tipos'
 import {
   contaBateFiltro, contaBateMes, contaBateTipo, mesDaConta, FILTROS, FILTROS_TIPO,
   type FiltroStatus, type FiltroTipo,
@@ -125,6 +125,7 @@ function compararContasPorColuna(a: ContaAPI, b: ContaAPI, coluna: SortColuna, d
     case 'valor':      cmp = (a.valor ?? 0) - (b.valor ?? 0); break
     case 'categoria':  cmp = (a.categoria ?? 'Sem categoria').localeCompare(b.categoria ?? 'Sem categoria'); break
     case 'propriedade': cmp = (a.propriedade ?? '').localeCompare(b.propriedade ?? ''); break
+    case 'forma_pagamento': cmp = (a.forma_pagamento ?? '').localeCompare(b.forma_pagamento ?? ''); break
   }
   return direcao === 'asc' ? cmp : -cmp
 }
@@ -204,12 +205,14 @@ export default function ContasPage() {
 
   useEffect(() => { load() }, [])
 
-  // Marcar MG/TJ na própria tabela. Grava na hora e atualiza SÓ aquela linha em
-  // memória — recarregar a lista inteira a cada clique faria a tabela piscar e
-  // perder a posição de rolagem de quem está marcando 200 contas seguidas.
-  // Se a gravação falhar, a linha volta ao valor anterior: tela que mostra "TJ"
-  // sem ter gravado engana quem exporta depois.
+  // Marcar propriedade (MG/TJ/MT) e forma de pagamento (PIX/BOLETO/TED) na própria
+  // tabela. Os dois handlers seguem a mesma regra: gravam na hora e atualizam SÓ
+  // aquela linha em memória — recarregar a lista inteira a cada clique faria a
+  // tabela piscar e perder a posição de rolagem de quem está marcando 200 contas
+  // seguidas. Se a gravação falhar, a linha volta ao valor anterior: tela que
+  // mostra "TJ" ou "PIX" sem ter gravado engana quem exporta depois.
   const [erroPropriedade, setErroPropriedade] = useState<string | null>(null)
+  const [erroForma, setErroForma] = useState<string | null>(null)
 
   async function handleAlterarPropriedade(conta: ContaAPI, propriedade: Propriedade | null) {
     if (conta.propriedade === propriedade) return
@@ -222,6 +225,20 @@ export default function ContasPage() {
       console.error('[Contas] Erro ao gravar propriedade:', { contaId: conta.id, propriedade, err })
       setContas(cs => cs.map(c => c.id === conta.id ? { ...c, propriedade: anterior } : c))
       setErroPropriedade('Não foi possível gravar a propriedade (MG/TJ/MT) nessa conta. Tente novamente.')
+    }
+  }
+
+  async function handleAlterarFormaPagamento(conta: ContaAPI, forma_pagamento: FormaPagamento | null) {
+    if (conta.forma_pagamento === forma_pagamento) return
+    setErroForma(null)
+    const anterior = conta.forma_pagamento
+    setContas(cs => cs.map(c => c.id === conta.id ? { ...c, forma_pagamento } : c))
+    try {
+      await api.patch(`/contas/${conta.id}`, { forma_pagamento })
+    } catch (err) {
+      console.error('[Contas] Erro ao gravar forma de pagamento:', { contaId: conta.id, forma_pagamento, err })
+      setContas(cs => cs.map(c => c.id === conta.id ? { ...c, forma_pagamento: anterior } : c))
+      setErroForma('Não foi possível gravar a forma de pagamento (PIX/BOLETO/TED) nessa conta. Tente novamente.')
     }
   }
 
@@ -625,6 +642,12 @@ export default function ContasPage() {
         </p>
       )}
 
+      {erroForma && (
+        <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
+          {erroForma}
+        </p>
+      )}
+
       {erroExport && (
         <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded px-3 py-2">
           {erroExport}
@@ -788,6 +811,7 @@ export default function ContasPage() {
             onEditar={abrirEditDialog}
             onInformarData={setDataDialog}
             onAlterarPropriedade={handleAlterarPropriedade}
+            onAlterarFormaPagamento={handleAlterarFormaPagamento}
             sortColuna={sortColuna}
             sortDirecao={sortDirecao}
             onSort={handleSort}

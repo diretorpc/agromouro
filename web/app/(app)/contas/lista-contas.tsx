@@ -13,18 +13,18 @@ import { ActionMenu, type ActionMenuItem } from '@/components/ui/action-menu'
 import { SortableTableHead } from '@/components/ui/sortable-table-head'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
-  ENCERRADAS, PREFIXO_CONFERIR, PROPRIEDADES, STATUS_LABEL,
-  type ContaAPI, type Conta, type Propriedade,
+  ENCERRADAS, FORMAS_PAGAMENTO, PREFIXO_CONFERIR, PROPRIEDADES, STATUS_LABEL,
+  type ContaAPI, type Conta, type FormaPagamento, type Propriedade,
 } from './tipos'
 import { categoriaLabel } from '@/lib/centro-custo'
 
 // Declarado aqui (não em page.tsx) para não duplicar a mesma verdade em dois
 // lugares — page.tsx importa este tipo de volta, mesmo padrão que `fmtBRL`
 // já segue neste arquivo.
-export type SortColuna = 'fornecedor' | 'descricao' | 'vencimento' | 'valor' | 'categoria' | 'propriedade'
+export type SortColuna = 'fornecedor' | 'descricao' | 'vencimento' | 'valor' | 'categoria' | 'propriedade' | 'forma_pagamento'
 
-// Valor interno do "sem marcação" no seletor: o Select não aceita null como item.
-const SEM_PROPRIEDADE = 'nenhuma'
+// Valor interno do "sem marcação" nos seletores (Propriedade e Pagamento): o Select não aceita null como item.
+const SEM_OPCAO = 'nenhuma'
 
 type Props = {
   contas:          ContaAPI[]
@@ -36,6 +36,7 @@ type Props = {
   onEditar:        (c: ContaAPI) => void
   onInformarData:  (c: ContaAPI) => void
   onAlterarPropriedade: (c: ContaAPI, propriedade: Propriedade | null) => void
+  onAlterarFormaPagamento: (c: ContaAPI, forma: FormaPagamento | null) => void
   sortColuna:      SortColuna
   sortDirecao:     'asc' | 'desc'
   onSort:          (coluna: SortColuna) => void
@@ -62,7 +63,7 @@ const STATUS_STYLE: Record<Conta['status'], string> = {
   dispensada: 'bg-gray-100 text-gray-600 border-gray-200',
 }
 
-export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditarValor, onEditar, onInformarData, onAlterarPropriedade, sortColuna, sortDirecao, onSort }: Props) {
+export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditarValor, onEditar, onInformarData, onAlterarPropriedade, onAlterarFormaPagamento, sortColuna, sortDirecao, onSort }: Props) {
   const [notasExpandidas, setNotasExpandidas] = useState<Set<string>>(new Set())
 
   function toggleNota(chave: string) {
@@ -106,6 +107,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
           <SortableTableHead className="w-[150px] text-right" numeric ativo={sortColuna === 'valor'} direcao={sortDirecao} onClick={() => onSort('valor')}>Valor</SortableTableHead>
           <SortableTableHead className="w-[140px]" ativo={sortColuna === 'categoria'} direcao={sortDirecao} onClick={() => onSort('categoria')}>Categoria</SortableTableHead>
           <SortableTableHead className="w-[110px]" ativo={sortColuna === 'propriedade'} direcao={sortDirecao} onClick={() => onSort('propriedade')}>Propriedade</SortableTableHead>
+          <SortableTableHead className="w-[130px]" ativo={sortColuna === 'forma_pagamento'} direcao={sortDirecao} onClick={() => onSort('forma_pagamento')}>Pagamento</SortableTableHead>
           <TableHead className="w-[110px]">Status</TableHead>
           <TableHead className="w-[60px]" />
         </TableRow>
@@ -113,7 +115,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
       <TableBody>
         {contas.length === 0 ? (
           <TableRow>
-            <TableCell colSpan={8} className="text-center text-muted-foreground py-10">
+            <TableCell colSpan={9} className="text-center text-muted-foreground py-10">
               Nenhuma conta para este filtro.
             </TableCell>
           </TableRow>
@@ -226,7 +228,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
                     justamente ela que vai para o Excel. Grava na hora, sem diálogo. */}
                 <TableCell>
                   <Select
-                    value={conta.propriedade ?? SEM_PROPRIEDADE}
+                    value={conta.propriedade ?? SEM_OPCAO}
                     onValueChange={v => onAlterarPropriedade(
                       conta,
                       PROPRIEDADES.find(p => p === v) ?? null,
@@ -241,8 +243,32 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value={SEM_PROPRIEDADE}>—</SelectItem>
+                      <SelectItem value={SEM_OPCAO}>—</SelectItem>
                       {PROPRIEDADES.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </TableCell>
+                {/* Forma de pagamento: mesmo comportamento da Propriedade — sem gate
+                    de status, grava na hora. Sai na coluna DEPENDÊNCIA ORIGEM do Excel. */}
+                <TableCell>
+                  <Select
+                    value={conta.forma_pagamento ?? SEM_OPCAO}
+                    onValueChange={v => onAlterarFormaPagamento(
+                      conta,
+                      FORMAS_PAGAMENTO.find(f => f === v) ?? null,
+                    )}
+                  >
+                    <SelectTrigger
+                      className="w-[108px] h-8 text-sm"
+                      aria-label={`Forma de pagamento — ${conta.descricao}`}
+                    >
+                      <SelectValue>
+                        {conta.forma_pagamento ?? <span className="text-muted-foreground">—</span>}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={SEM_OPCAO}>—</SelectItem>
+                      {FORMAS_PAGAMENTO.map(f => <SelectItem key={f} value={f}>{f}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </TableCell>
@@ -280,6 +306,7 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
           const todosSemValor = grupo.contas.every(c => c.valor === null)
           const algumSemValor = !todosSemValor && grupo.contas.some(c => c.valor === null)
           const propriedadesGrupo = Array.from(new Set(grupo.contas.map(c => c.propriedade)))
+          const formasGrupo = Array.from(new Set(grupo.contas.map(c => c.forma_pagamento)))
           const categoriasGrupo = Array.from(new Set(
             grupo.contas.map(c => c.categoria ? categoriaLabel(c.categoria) : 'Sem categoria'),
           ))
@@ -341,6 +368,11 @@ export function ListaContas({ contas, onPagar, onDispensar, onDesfazer, onEditar
                 <TableCell className="text-sm text-muted-foreground">
                   {propriedadesGrupo.length === 1
                     ? (propriedadesGrupo[0] ?? '—')
+                    : 'vários'}
+                </TableCell>
+                <TableCell className="text-sm text-muted-foreground">
+                  {formasGrupo.length === 1
+                    ? (formasGrupo[0] ?? '—')
                     : 'vários'}
                 </TableCell>
                 <TableCell>

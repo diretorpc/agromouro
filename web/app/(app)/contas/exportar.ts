@@ -408,9 +408,11 @@ export function ordenarPorData(contas: ContaAPI[]): ContaAPI[] {
 /**
  * Uma conta a pagar vira uma linha do livro caixa.
  *
- * 7 das 18 colunas ficam vazias porque o sistema não tem esse dado: BANCO, AG,
- * CC (a conta bancária de onde o dinheiro saiu), DEPENDÊNCIA ORIGEM (a forma
- * de pagamento — Pix, cartão, TED), TERCEIRO, IMÓVEL e INSCRIÇÃO IMÓVEL. É
+ * 6 das 18 colunas ficam vazias porque o sistema não tem esse dado: BANCO, AG,
+ * CC (a conta bancária de onde o dinheiro saiu), TERCEIRO, IMÓVEL e INSCRIÇÃO
+ * IMÓVEL. DEPENDÊNCIA ORIGEM (a forma de pagamento) saiu da lista quando a tela
+ * de Contas ganhou a coluna Pagamento (PIX/BOLETO/TED); conta ainda não marcada
+ * sai com ela em branco, como antes. O resto é
  * fiel ao modelo, que traz TERCEIRO, IMÓVEL e INSCRIÇÃO IMÓVEL vazias nas
  * quatro linhas de exemplo. Omitidas por ausência de fonte, não por
  * esquecimento — quando o dado existir, é uma linha aqui.
@@ -453,6 +455,9 @@ export function linhasLivroCaixa(contas: ContaAPI[], fazenda: string | null): Li
     // plano B para conta ainda não marcada (comportamento de antes da coluna
     // existir). Sem isso, a coluna da tela não chegaria ao Excel.
     centroCusto: c.propriedade ?? centroCusto,
+    // Como o dinheiro saiu, marcado pelo dono na tela. Sem marcação = vazio (não há
+    // plano B: diferente do CC, não existe um "padrão" honesto para a forma).
+    dependenciaOrigem: c.forma_pagamento,
     observacao: c.observacao,
   }))
 }

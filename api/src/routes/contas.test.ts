@@ -185,6 +185,32 @@ describe('PATCH /contas/:id — propriedade (MG ou TJ)', () => {
     expect(res.body.propriedade).toBe('MT')
   })
 
+  it('grava a forma de pagamento sem mexer no status nem no valor', async () => {
+    const { req, res, next } = criarReqRes('conta-paga-1', { forma_pagamento: 'PIX' })
+    await handler(req, res, next)
+
+    expect(next).not.toHaveBeenCalled()
+    expect(res.body.forma_pagamento).toBe('PIX')
+    expect(res.body.status).toBe('paga')
+    expect(res.body.valor).toBe(912.35)
+  })
+
+  it('null desmarca a forma de pagamento', async () => {
+    estadoBanco.contas_a_pagar[0].forma_pagamento = 'TED'
+    const { req, res } = criarReqRes('conta-paga-1', { forma_pagamento: null })
+    await handler(req, res, vi.fn())
+
+    expect(res.body.forma_pagamento).toBeNull()
+  })
+
+  it('recusa forma de pagamento fora de PIX/BOLETO/TED com 400, sem gravar', async () => {
+    const { req, res } = criarReqRes('conta-paga-1', { forma_pagamento: 'DINHEIRO' })
+    await handler(req, res, vi.fn())
+
+    expect(res.statusCode).toBe(400)
+    expect(estadoBanco.contas_a_pagar[0].forma_pagamento).toBeUndefined()
+  })
+
   it('recusa valor fora de MG/TJ/MT com 400, sem gravar', async () => {
     const { req, res } = criarReqRes('conta-paga-1', { propriedade: 'SP' })
     await handler(req, res, vi.fn())

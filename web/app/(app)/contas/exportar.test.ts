@@ -23,6 +23,7 @@ function conta(over: Partial<ContaAPI> = {}): ContaAPI {
     numero_parcela: null,
     total_parcelas: null,
     propriedade: null,
+    forma_pagamento: null,
     created_at: '2026-08-01T10:00:00Z',
     contas_recorrentes: { avisar_dias_antes: 3, periodicidade: 'mensal' },
     notas_fiscais: null,
@@ -507,6 +508,16 @@ describe('linhasLivroCaixa', () => {
     expect(linha(conta({ propriedade: 'MG' }), 'tejuco').centroCusto).toBe('MG')
   })
 
+  it('a forma de pagamento marcada sai em DEPENDÊNCIA ORIGEM', () => {
+    expect(linha(conta({ forma_pagamento: 'PIX' })).dependenciaOrigem).toBe('PIX')
+    expect(linha(conta({ forma_pagamento: 'BOLETO' })).dependenciaOrigem).toBe('BOLETO')
+    expect(linha(conta({ forma_pagamento: 'TED' })).dependenciaOrigem).toBe('TED')
+  })
+
+  it('conta sem forma de pagamento sai com DEPENDÊNCIA ORIGEM vazia', () => {
+    expect(linha(conta({ forma_pagamento: null })).dependenciaOrigem).toBeNull()
+  })
+
   it('MT sai como MT', () => {
     expect(linha(conta({ propriedade: 'MT' }), 'mg').centroCusto).toBe('MT')
   })
@@ -533,12 +544,11 @@ describe('linhasLivroCaixa', () => {
 
   // Não são esquecimento: o sistema não tem esses dados. O cabeçalho AMARELO
   // delas no modelo é justamente a marca de "preenche à mão".
-  it('as 7 colunas sem fonte de dado ficam vazias', () => {
+  it('as 6 colunas sem fonte de dado ficam vazias', () => {
     const l = linha(conta())
     expect(l.banco).toBeUndefined()
     expect(l.agencia).toBeUndefined()
     expect(l.contaCorrente).toBeUndefined()
-    expect(l.dependenciaOrigem).toBeUndefined()
     expect(l.terceiro).toBeUndefined()
     expect(l.imovel).toBeUndefined()
     expect(l.inscricaoImovel).toBeUndefined()
