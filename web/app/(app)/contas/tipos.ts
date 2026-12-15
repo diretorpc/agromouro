@@ -11,6 +11,11 @@
 export const PROPRIEDADES = ['MG', 'TJ', 'MT'] as const
 export type Propriedade = typeof PROPRIEDADES[number]
 
+// Formas de pagamento. Mesma regra: repetido no schema da API e no CHECK da
+// migration 016 — os três PRECISAM mudar juntos.
+export const FORMAS_PAGAMENTO = ['PIX', 'BOLETO', 'TED'] as const
+export type FormaPagamento = typeof FORMAS_PAGAMENTO[number]
+
 export type Conta = {
   id: string
   descricao: string
@@ -38,6 +43,9 @@ export type ContaAPI = Conta & {
   // De qual propriedade é a conta. null = o dono ainda não marcou. Alimenta a
   // coluna CC do Excel (ver linhasLivroCaixa em exportar.ts).
   propriedade: Propriedade | null
+  // Como a conta foi paga. null = o dono ainda não marcou. Alimenta a coluna
+  // DEPENDÊNCIA ORIGEM do Excel (ver linhasLivroCaixa em exportar.ts).
+  forma_pagamento: FormaPagamento | null
   created_at: string
   contas_recorrentes: { avisar_dias_antes: number; periodicidade: string } | null
   // Número da nota fiscal que originou a conta — vem do join com notas_fiscais

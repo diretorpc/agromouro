@@ -71,6 +71,8 @@ const edicaoSchema = z.object({
   observacao: z.string().nullable().optional(),
   // De qual propriedade é a conta (coluna do Excel / livro caixa). null = desmarcar.
   propriedade: z.enum(['MG', 'TJ', 'MT']).nullable().optional(),
+  // Como a conta foi paga (coluna DEPENDÊNCIA ORIGEM do Excel). null = desmarcar.
+  forma_pagamento: z.enum(['PIX', 'BOLETO', 'TED']).nullable().optional(),
 })
 
 const pagamentoSchema = z.object({
