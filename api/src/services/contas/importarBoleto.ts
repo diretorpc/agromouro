@@ -20,7 +20,7 @@
 // revalidação e o segundo não é coberto por nada.
 
 import type Anthropic from '@anthropic-ai/sdk'
-import { lerBoletoDoPdf, validarBoletoLido, type BoletoLido } from './boletoPdf'
+import { lerBoletoDoPdf, validarBoletoLido, expandirCobrancas, type BoletoLido } from './boletoPdf'
 import { casarNotaComBoleto, type NotaCandidata, type NotaSugerida } from './casarNota'
 import {
   adotarContaNaNota, buscarContasSoltas, buscarNotaDaFazenda, buscarNotasCandidatas,
@@ -136,36 +136,6 @@ function revalidarPedido(boleto: BoletoLido, hojeISO: string): BoletoLido | null
   if (!lido) return null
   if (lido.outrasCobrancas.length !== (boleto.outrasCobrancas ?? []).length) return null
   return lido
-}
-
-/**
- * Uma conta por cobrança, cada uma como um BoletoLido de cobrança única.
- *
- * O NÚMERO DO DOCUMENTO diferencia as contas. A IA costuma ler '144431/1',
- * '144431/2'...; quando uma cobrança não traz o seu (ou repete o da primeira), o
- * número da parcela entra no lugar — sem isso as quatro contas ficariam com a
- * mesma descrição, e no Excel do contador parecem lançamento duplicado.
- */
-function expandirCobrancas(b: BoletoLido): BoletoLido[] {
-  const outras = b.outrasCobrancas ?? []
-  if (outras.length === 0) return [b]
-
-  const total = Math.max(b.totalDeCobrancas, outras.length + 1)
-  const documentoDa = (indice: number, impresso: string | null): string => {
-    if (impresso && impresso !== b.documento) return impresso
-    return b.documento ? `${b.documento} (${indice + 1}/${total})` : `parcela ${indice + 1}/${total}`
-  }
-
-  return [
-    { ...b, outrasCobrancas: [], documento: b.documento ?? `parcela 1/${total}` },
-    ...outras.map((c, i) => ({
-      ...b,
-      valor: c.valor,
-      vencimento: c.vencimento,
-      documento: documentoDa(i + 1, c.documento),
-      outrasCobrancas: [],
-    })),
-  ]
 }
 
 /** Mesma regra de duas palavras usada no resto do módulo. */
