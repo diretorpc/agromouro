@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validarBoletoLido } from './boletoPdf'
+import { validarBoletoLido, MAX_OUTRAS_COBRANCAS } from './boletoPdf'
 
 // A leitura em si (a chamada de IA) não dá para testar de mesa. O que dá — e o
 // que decide se um boleto entra ou não no sistema — e a validacao do que voltou.
@@ -29,6 +29,7 @@ describe('validarBoletoLido — aceita boleto bom', () => {
       documento: '76593',
       cobradoPor: null,
       totalDeCobrancas: 1,
+      outrasCobrancas: [],
     })
   })
 
@@ -155,5 +156,134 @@ describe('validarBoletoLido — centavos e parcelas', () => {
       const r = validarBoletoLido(lido({ totalDeCobrancas }), HOJE)
       expect(r?.totalDeCobrancas).toBe(1)
     }
+  })
+})
+
+// ─── Documento com várias cobranças (carnê, nota parcelada) ───────────────────
+// A 1ª cobrança vem em valor/vencimento; as demais em outrasCobrancas. Cada uma
+// passa pelas MESMAS travas da primeira — é a única coisa entre uma parcela mal
+// lida e uma conta a pagar errada.
+
+const outra = (vencimento: string, valor = 1029.25, documento: string | null = null) =>
+  ({ valor, vencimento, documento })
+
+describe('validarBoletoLido — outras cobranças', () => {
+  it('boleto comum não tem outras cobranças', () => {
+    expect(validarBoletoLido(lido(), HOJE)?.outrasCobrancas).toEqual([])
+    expect(validarBoletoLido(lido({ outrasCobrancas: [] }), HOJE)?.outrasCobrancas).toEqual([])
+  })
+
+  it('lê as demais cobranças, com valor, vencimento e documento de cada uma', () => {
+    const r = validarBoletoLido(lido({
+      valor: 1029.25, vencimento: '2026-09-19', documento: '144431/1', totalDeCobrancas: 4,
+      outrasCobrancas: [
+        outra('2026-10-19', 1029.25, '144431/2'),
+        outra('2026-11-19', 1029.25, '144431/3'),
+        outra('2026-12-19', 1029.25, '144431/4'),
+      ],
+    }), HOJE)
+    expect(r?.outrasCobrancas).toEqual([
+      { valor: 1029.25, vencimento: '2026-10-19', documento: '144431/2' },
+      { valor: 1029.25, vencimento: '2026-11-19', documento: '144431/3' },
+      { valor: 1029.25, vencimento: '2026-12-19', documento: '144431/4' },
+    ])
+    expect(r?.totalDeCobrancas).toBe(4)
+  })
+
+  it('ordena por vencimento, não pela ordem em que a IA respondeu', () => {
+    const r = validarBoletoLido(lido({
+      outrasCobrancas: [outra('2026-12-02'), outra('2026-10-02'), outra('2026-11-02')],
+    }), HOJE)
+    expect(r?.outrasCobrancas.map(c => c.vencimento)).toEqual(['2026-10-02', '2026-11-02', '2026-12-02'])
+  })
+
+  it('a contagem nunca fica menor que o que foi lido', () => {
+    // Sem isto a tela diria "tem 2 cobranças" ao lado de uma lista de 3.
+    const r = validarBoletoLido(lido({
+      totalDeCobrancas: 2,
+      outrasCobrancas: [outra('2026-10-02'), outra('2026-11-02')],
+    }), HOJE)
+    expect(r?.totalDeCobrancas).toBe(3)
+  })
+
+  it('o total dito pelo documento sobrevive quando a IA leu menos que ele', () => {
+    // O aviso "só 1 de 4 foi lida" depende disto: o descarte não pode ser silencioso.
+    const r = validarBoletoLido(lido({ totalDeCobrancas: 4, outrasCobrancas: [outra('2026-10-02')] }), HOJE)
+    expect(r?.totalDeCobrancas).toBe(4)
+    expect(r?.outrasCobrancas).toHaveLength(1)
+  })
+
+  it('descarta a cobrança ruim e mantém o boleto e as boas', () => {
+    const r = validarBoletoLido(lido({
+      totalDeCobrancas: 4,
+      outrasCobrancas: [
+        outra('2026-10-02'),
+        outra('2026-02-30'),            // data que não existe
+        outra('2062-11-02'),            // "2026" lido como "2062"
+        outra('2026-12-02', 9_999_999), // acima do teto
+        outra('2027-01-02', 0),         // valor zero
+      ],
+    }), HOJE)
+    expect(r).not.toBeNull()
+    expect(r?.outrasCobrancas.map(c => c.vencimento)).toEqual(['2026-10-02'])
+    expect(r?.totalDeCobrancas).toBe(4)
+  })
+
+  it('aplica as mesmas travas da primeira: janela de vencimento e teto de valor', () => {
+    const r = validarBoletoLido(lido({
+      outrasCobrancas: [outra('2025-01-02'), outra('2030-01-02'), outra('2026-10-02', 5_000_001)],
+    }), HOJE)
+    expect(r?.outrasCobrancas).toEqual([])
+  })
+
+  it('descarta a cobrança repetida: a da primeira e as repetidas entre si', () => {
+    const r = validarBoletoLido(lido({
+      valor: 642.22, vencimento: '2026-09-02',
+      outrasCobrancas: [
+        outra('2026-09-02', 642.22),   // é a própria primeira
+        outra('2026-10-02', 642.22),
+        outra('2026-10-02', 642.22),   // a IA listou duas vezes
+      ],
+    }), HOJE)
+    expect(r?.outrasCobrancas).toHaveLength(1)
+  })
+
+  it('duas cobranças de mesmo valor em datas diferentes são DUAS (carnê de parcela fixa)', () => {
+    const r = validarBoletoLido(lido({
+      valor: 500, vencimento: '2026-09-02',
+      outrasCobrancas: [outra('2026-10-02', 500), outra('2026-11-02', 500)],
+    }), HOJE)
+    expect(r?.outrasCobrancas).toHaveLength(2)
+  })
+
+  it('arredonda o valor de cada cobrança para centavos', () => {
+    const r = validarBoletoLido(lido({ outrasCobrancas: [outra('2026-10-02', 100.004)] }), HOJE)
+    expect(r?.outrasCobrancas[0].valor).toBe(100)
+  })
+
+  it('tira espaço do documento e trata vazio como ausente', () => {
+    const r = validarBoletoLido(lido({
+      outrasCobrancas: [outra('2026-10-02', 1, ' 144431/2 '), outra('2026-11-02', 1, '   ')],
+    }), HOJE)
+    expect(r?.outrasCobrancas.map(c => c.documento)).toEqual(['144431/2', null])
+  })
+
+  it('respeita o teto de cobranças além da primeira', () => {
+    const muitas = Array.from({ length: 80 }, (_, i) =>
+      outra(`2026-${String((i % 12) + 1).padStart(2, '0')}-${String((i % 27) + 1).padStart(2, '0')}`, 100 + i))
+    const r = validarBoletoLido(lido({ outrasCobrancas: muitas }), HOJE)
+    expect(r?.outrasCobrancas.length).toBeLessThanOrEqual(MAX_OUTRAS_COBRANCAS)
+  })
+
+  it('lixo no lugar da lista não derruba o boleto', () => {
+    for (const outrasCobrancas of [null, undefined, 'doze', 7, {}, [null, 3, 'x', {}]]) {
+      const r = validarBoletoLido(lido({ outrasCobrancas }), HOJE)
+      expect(r).not.toBeNull()
+      expect(r?.outrasCobrancas).toEqual([])
+    }
+  })
+
+  it('cobrança ruim da PRIMEIRA ainda recusa o boleto inteiro', () => {
+    expect(validarBoletoLido(lido({ vencimento: '2062-09-02', outrasCobrancas: [outra('2026-10-02')] }), HOJE)).toBeNull()
   })
 })

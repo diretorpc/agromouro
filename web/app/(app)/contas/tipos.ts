@@ -70,6 +70,12 @@ export const STATUS_LABEL: Record<Conta['status'], string> = {
 // api/src/services/contas/{boletoPdf,casarNota,importarBoleto}.ts. Repetidos
 // aqui porque o front não importa do back — os dois lados PRECISAM mudar juntos.
 
+export type CobrancaLidaWeb = {
+  valor: number
+  vencimento: string          // 'YYYY-MM-DD'
+  documento: string | null
+}
+
 export type BoletoLidoWeb = {
   valor: number
   vencimento: string          // 'YYYY-MM-DD'
@@ -78,8 +84,26 @@ export type BoletoLidoWeb = {
   /** Banco/fundo que cobra, quando a cobrança foi cedida. Vai no extrato. */
   cobradoPor: string | null
   documento: string | null
-  /** > 1 é carnê ou nota parcelada: só esta cobrança vira conta. */
+  /** Quantas cobranças o documento DIZ ter. Pode ser maior que `1 + outrasCobrancas.length`. */
   totalDeCobrancas: number
+  /** As cobranças lidas além desta (a primeira está em valor/vencimento). Vazio no boleto comum. */
+  outrasCobrancas: CobrancaLidaWeb[]
+}
+
+// O que a rota POST /contas/boleto devolve para CADA cobrança de um documento
+// parcelado. Espelha ResultadoCobranca de api/src/services/contas/importarBoleto.ts.
+export type ResultadoCobrancaWeb =
+  | { status: 'criada'; id: string }
+  | { status: 'adotada'; id: string }
+  | { status: 'duplicada' }
+  | { status: 'parcela-repetida'; contaId: string }
+  | { status: 'conta-encerrada'; contaId: string; statusConta: string }
+  | { status: 'erro'; mensagem: string }
+
+export type ItemCobrancaWeb = {
+  vencimento: string
+  valor: number
+  resultado: ResultadoCobrancaWeb
 }
 
 export type ContaDaNotaWeb = {

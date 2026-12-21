@@ -11,6 +11,8 @@ const { fake } = vi.hoisted(() => ({
     adotou: [] as any[],
     gravou: [] as any[],
     resultadoGravar: { status: 'criada', id: 'conta-1' } as any,
+    // Respostas em sequência (uma por chamada); vazia = sempre `resultadoGravar`.
+    fila: [] as any[],
   },
 }))
 
@@ -31,7 +33,7 @@ vi.mock('./notasCandidatas', () => ({
 vi.mock('./gravarBoletoPdf', () => ({
   gravarBoletoDoPdf: vi.fn(async (...args: any[]) => {
     fake.gravou.push(args)
-    return fake.resultadoGravar
+    return fake.fila.length ? fake.fila.shift() : fake.resultadoGravar
   }),
 }))
 
@@ -48,6 +50,7 @@ function boleto(over: Partial<BoletoLido> = {}): BoletoLido {
     cobradoPor: null,
     documento: '2 -0004507-001',
     totalDeCobrancas: 1,
+    outrasCobrancas: [],
     ...over,
   }
 }
@@ -85,6 +88,7 @@ beforeEach(() => {
   fake.adotou = []
   fake.gravou = []
   fake.resultadoGravar = { status: 'criada', id: 'conta-1' }
+  fake.fila = []
 })
 
 describe('lerBoletoEProcurarNotas', () => {
@@ -337,5 +341,220 @@ describe('gravarBoletoConfirmado', () => {
     fake.resultadoGravar = { status: 'duplicada' }
     const r = await gravarBoletoConfirmado(pedido({ notaFiscalId: null }), HOJE, FAZENDA)
     expect(r).toEqual({ status: 'duplicada' })
+  })
+})
+
+// ─── Documento com várias cobranças ───────────────────────────────────────────
+// O caso que motivou: nota 144431 da MINAS PEÇAS, R$ 4.117,00 em 4 cobranças de
+// R$ 1.029,25. Antes só a 1ª virava conta e as outras três eram lançadas à mão.
+
+const NOTA_MINAS = {
+  id: 'nf-144431', numero: '144431', emitente_nome: 'MINAS PECAS & ACESSORIOS LTDA',
+  valor_total: 4117, data_emissao: '2026-08-19', contas: [] as any[], lancouGasto: true,
+}
+
+function carne(over: Partial<BoletoLido> = {}): BoletoLido {
+  return boleto({
+    valor: 1029.25, vencimento: '2026-09-19', documento: '144431/1',
+    beneficiario: 'MINAS PECAS & ACESSORIOS LTDA', totalDeCobrancas: 4,
+    outrasCobrancas: [
+      { valor: 1029.25, vencimento: '2026-10-19', documento: '144431/2' },
+      { valor: 1029.25, vencimento: '2026-11-19', documento: '144431/3' },
+      { valor: 1029.25, vencimento: '2026-12-19', documento: '144431/4' },
+    ],
+    ...over,
+  })
+}
+
+const pedidoCarne = (over: any = {}) => ({
+  boleto: carne(), nomeArquivo: 'carne.pdf', notaFiscalId: 'nf-144431', ...over,
+})
+
+describe('gravarBoletoConfirmado — várias cobranças', () => {
+  beforeEach(() => { fake.nota = { ...NOTA_MINAS, contas: [] } })
+
+  it('cria UMA conta por cobrança, em ordem de vencimento, todas amarradas na nota', async () => {
+    fake.fila = [
+      { status: 'criada', id: 'c1' }, { status: 'criada', id: 'c2' },
+      { status: 'criada', id: 'c3' }, { status: 'criada', id: 'c4' },
+    ]
+    const r = await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+
+    expect(r.status).toBe('varias')
+    if (r.status !== 'varias') return
+    expect(r.itens.map(i => i.vencimento)).toEqual(['2026-09-19', '2026-10-19', '2026-11-19', '2026-12-19'])
+    expect(r.itens.map(i => i.resultado.status)).toEqual(['criada', 'criada', 'criada', 'criada'])
+    expect(fake.gravou).toHaveLength(4)
+    // 4º argumento = nota_fiscal_id, o que impede o gasto dobrado, em CADA conta.
+    expect(fake.gravou.map(g => g[3])).toEqual(Array(4).fill('nf-144431'))
+  })
+
+  it('cada conta leva o valor, o vencimento e o documento da SUA cobrança', async () => {
+    await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+    const gravados: BoletoLido[] = fake.gravou.map(g => g[0])
+    expect(gravados.map(g => g.documento)).toEqual(['144431/1', '144431/2', '144431/3', '144431/4'])
+    expect(gravados.map(g => g.vencimento)).toEqual(['2026-09-19', '2026-10-19', '2026-11-19', '2026-12-19'])
+    expect(gravados.every(g => g.valor === 1029.25)).toBe(true)
+    // O gravador recebe cobrança ÚNICA: nunca a lista, senão recursaria.
+    expect(gravados.every(g => g.outrasCobrancas.length === 0)).toBe(true)
+  })
+
+  it('sem documento impresso nas outras, o nº da parcela diferencia as contas', async () => {
+    const b = carne({
+      documento: '2 -0004507-001',
+      outrasCobrancas: [
+        { valor: 100, vencimento: '2026-10-19', documento: null },
+        // A IA repetiu o documento da primeira: também não diferencia nada.
+        { valor: 100, vencimento: '2026-11-19', documento: '2 -0004507-001' },
+      ],
+      totalDeCobrancas: 3,
+    })
+    await gravarBoletoConfirmado(pedidoCarne({ boleto: b }), HOJE, FAZENDA)
+    expect(fake.gravou.map(g => g[0].documento)).toEqual([
+      '2 -0004507-001', '2 -0004507-001 (2/3)', '2 -0004507-001 (3/3)',
+    ])
+  })
+
+  it('sem documento nenhum, vira "parcela i/n"', async () => {
+    const b = carne({
+      documento: null,
+      outrasCobrancas: [{ valor: 100, vencimento: '2026-10-19', documento: null }],
+      totalDeCobrancas: 2,
+    })
+    await gravarBoletoConfirmado(pedidoCarne({ boleto: b }), HOJE, FAZENDA)
+    expect(fake.gravou.map(g => g[0].documento)).toEqual(['parcela 1/2', 'parcela 2/2'])
+  })
+
+  it('a cobrança que JÁ existe é pulada e as outras são criadas', async () => {
+    // O dono já lançou a 1ª à mão: reimportar o carnê não pode duplicá-la nem
+    // impedir que as 3 que faltam nasçam.
+    fake.nota = {
+      ...NOTA_MINAS,
+      contas: [{ id: 'c-ja', valor: 1029.25, vencimento: '2026-09-19', status: 'aberta' }],
+    }
+    const r = await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+    expect(r.status).toBe('varias')
+    if (r.status !== 'varias') return
+    expect(r.itens[0].resultado).toEqual({ status: 'parcela-repetida', contaId: 'c-ja' })
+    expect(r.itens.slice(1).every(i => i.resultado.status === 'criada')).toBe(true)
+    expect(fake.gravou).toHaveLength(3)
+  })
+
+  it('repetir o pedido é seguro: o que já foi criado volta como duplicada', async () => {
+    fake.resultadoGravar = { status: 'duplicada' }
+    const r = await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+    expect(r.status).toBe('varias')
+    if (r.status !== 'varias') return
+    expect(r.itens.every(i => i.resultado.status === 'duplicada')).toBe(true)
+  })
+
+  it('uma cobrança que falha NÃO impede as seguintes, e o erro aparece no item', async () => {
+    fake.fila = [
+      { status: 'criada', id: 'c1' },
+      { status: 'erro', mensagem: 'banco fora' },
+      { status: 'criada', id: 'c3' },
+      { status: 'criada', id: 'c4' },
+    ]
+    const r = await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+    expect(r.status).toBe('varias')
+    if (r.status !== 'varias') return
+    expect(r.itens.map(i => i.resultado.status)).toEqual(['criada', 'erro', 'criada', 'criada'])
+    expect(fake.gravou).toHaveLength(4)
+  })
+
+  it('sem nota, cada cobrança nasce solta — e nenhuma procura conta para adotar', async () => {
+    fake.soltas = [solta()]
+    const r = await gravarBoletoConfirmado(pedidoCarne({ notaFiscalId: null }), HOJE, FAZENDA)
+    expect(r.status).toBe('varias')
+    expect(fake.gravou.map(g => g[3])).toEqual([null, null, null, null])
+    expect(fake.adotou).toHaveLength(0)
+  })
+
+  it('adota a conta solta de uma cobrança, sem criar outra no lugar', async () => {
+    fake.soltas = [solta({ fornecedor: 'MINAS PECAS LTDA' })]
+    const r = await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+    expect(r.status).toBe('varias')
+    if (r.status !== 'varias') return
+    expect(r.itens.every(i => i.resultado.status === 'adotada')).toBe(true)
+    expect(fake.gravou).toHaveLength(0)
+    expect(fake.adotou).toHaveLength(4)
+  })
+
+  // ── Nada é gravado quando o pedido inteiro é recusado ──────────────────────
+
+  it('RECUSA nota que NÃO lançou gasto — e nenhuma das cobranças é gravada', async () => {
+    fake.nota = { ...NOTA_MINAS, lancouGasto: false }
+    const r = await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+    expect(r.status).toBe('nota-sem-gasto')
+    expect(fake.gravou).toHaveLength(0)
+    expect(fake.adotou).toHaveLength(0)
+  })
+
+  it('RECUSA nota de outra fazenda — e nenhuma cobrança é gravada', async () => {
+    fake.nota = null
+    const r = await gravarBoletoConfirmado(pedidoCarne(), HOJE, FAZENDA)
+    expect(r.status).toBe('nota-invalida')
+    expect(fake.gravou).toHaveLength(0)
+  })
+
+  it('RECUSA o pedido INTEIRO se UMA cobrança estiver fora das travas — sem gravar as boas', async () => {
+    const adulterado = carne({
+      outrasCobrancas: [
+        { valor: 1029.25, vencimento: '2026-10-19', documento: '144431/2' },
+        { valor: 9_999_999, vencimento: '2026-11-19', documento: '144431/3' }, // acima do teto
+        { valor: 1029.25, vencimento: '2026-12-19', documento: '144431/4' },
+      ],
+    })
+    const r = await gravarBoletoConfirmado(pedidoCarne({ boleto: adulterado }), HOJE, FAZENDA)
+    expect(r.status).toBe('boleto-invalido')
+    // O ponto: gravar as 1ª, 2ª e 4ª seria gravar algo que o dono não viu.
+    expect(fake.gravou).toHaveLength(0)
+  })
+
+  it.each([
+    ['data que não existe', '2026-02-30'],
+    ['vencimento fora da janela', '2031-01-01'],
+  ])('RECUSA o pedido inteiro com cobrança com %s', async (_nome, vencimento) => {
+    const b = carne({ outrasCobrancas: [{ valor: 100, vencimento, documento: null }] })
+    const r = await gravarBoletoConfirmado(pedidoCarne({ boleto: b }), HOJE, FAZENDA)
+    expect(r.status).toBe('boleto-invalido')
+    expect(fake.gravou).toHaveLength(0)
+  })
+
+  it('RECUSA cobrança repetida no pedido: o dono aprovou N contas, não N-1', async () => {
+    const b = carne({
+      outrasCobrancas: [
+        { valor: 100, vencimento: '2026-10-19', documento: null },
+        { valor: 100, vencimento: '2026-10-19', documento: null },
+      ],
+    })
+    const r = await gravarBoletoConfirmado(pedidoCarne({ boleto: b }), HOJE, FAZENDA)
+    expect(r.status).toBe('boleto-invalido')
+    expect(fake.gravou).toHaveLength(0)
+  })
+
+  it('grava só as cobranças lidas, mesmo quando o documento diz ter mais', async () => {
+    // Leu 2 de 4: a tela avisou; o dono confirmou 2. As outras 2 ficam à mão.
+    const b = carne({
+      totalDeCobrancas: 4,
+      outrasCobrancas: [{ valor: 1029.25, vencimento: '2026-10-19', documento: '144431/2' }],
+    })
+    const r = await gravarBoletoConfirmado(pedidoCarne({ boleto: b }), HOJE, FAZENDA)
+    expect(r.status).toBe('varias')
+    expect(fake.gravou).toHaveLength(2)
+  })
+
+  it('pedido antigo, sem o campo, continua valendo como boleto de uma cobrança só', async () => {
+    const { outrasCobrancas: _descartado, ...antigo } = carne()
+    const r = await gravarBoletoConfirmado(
+      pedidoCarne({ boleto: { ...antigo, totalDeCobrancas: 1 } }), HOJE, FAZENDA,
+    )
+    expect(r).toEqual({ status: 'criada', id: 'conta-1' })
+    expect(fake.gravou).toHaveLength(1)
+  })
+
+  it('boleto de uma cobrança só mantém a resposta de sempre, não "varias"', async () => {
+    const r = await gravarBoletoConfirmado(pedido(), HOJE, FAZENDA)
+    expect(r.status).toBe('criada')
   })
 })

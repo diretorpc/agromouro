@@ -38,6 +38,16 @@ const VALOR_MAX = 5_000_000
 const DIAS_PASSADO_MAX = 180
 const DIAS_FUTURO_MAX  = 730
 
+// Uma cobrança de um carnê ou de uma nota parcelada, além da primeira.
+export type CobrancaLida = {
+  valor:      number
+  vencimento: string          // 'YYYY-MM-DD'
+  // Número impresso NESSA cobrança (ex.: '144431/2'). Sem ele, as contas criadas
+  // ficariam com a mesma descrição, e duas parcelas viram, no Excel do contador,
+  // duas linhas iguais — com cara de lançamento em duplicidade.
+  documento:  string | null
+}
+
 export type BoletoLido = {
   valor:       number
   vencimento:  string          // 'YYYY-MM-DD'
@@ -62,11 +72,20 @@ export type BoletoLido = {
   // o mesmo número existe em fornecedores diferentes (ver a trava de duplicata
   // por número+CNPJ em nfeProcessor.ts).
   documento:   string | null
-  // Quantas cobranças o documento traz. > 1 é carnê ou nota parcelada: só a
-  // primeira parcela vira conta, e quem chama PRECISA avisar o dono das outras.
-  // Sem este campo, um carnê de 12 parcelas virava 1 conta e 11 sumiam sem log,
-  // sem aviso e sem nada na tela indicando a perda (achado do Apolo).
+  // Quantas cobranças o documento traz. > 1 é carnê ou nota parcelada. Sem este
+  // campo, um carnê de 12 parcelas virava 1 conta e 11 sumiam sem log, sem aviso
+  // e sem nada na tela indicando a perda (achado do Apolo).
+  //
+  // É o que o documento DIZ ter, e pode ser maior que `1 + outrasCobrancas.length`:
+  // cobrança que a IA não conseguiu ler com segurança fica de fora da lista, e a
+  // tela precisa avisar a diferença em vez de fingir que leu tudo.
   totalDeCobrancas: number
+  // As demais cobranças do documento (a primeira está em `valor`/`vencimento`),
+  // cada uma já passada pelas MESMAS travas da primeira. Vazio num boleto comum.
+  // O robô de e-mail ignora este campo de propósito: ninguém confere o que ele
+  // grava, e ler vários valores sem conferência humana é o risco que a tela de
+  // importação existe para cobrir.
+  outrasCobrancas: CobrancaLida[]
 }
 
 // O resultado da leitura, com a distinção que decide se o e-mail pode ser
@@ -117,8 +136,31 @@ const SCHEMA = {
       type: ['integer', 'null'],
       description: 'Quantas cobranças distintas (parcelas) este documento contém no total. 1 para um boleto comum. Em carnê ou nota parcelada, o número total de parcelas impressas. Se for 1 ou não der para contar, responda 1. Os campos valor e vencimento devem ser sempre os da PRIMEIRA cobrança a vencer.',
     },
+    outrasCobrancas: {
+      type: 'array',
+      description: 'As cobranças do documento ALÉM da primeira (a primeira já está em valor e vencimento), em ordem de vencimento, cada uma com os dados impressos NAQUELA cobrança. Lista vazia para boleto comum, ou quando as demais parcelas só são mencionadas e não aparecem impressas com valor e data. Nunca calcule, divida o total nem deduza datas: só o que está impresso.',
+      items: {
+        type: 'object',
+        properties: {
+          valor: {
+            type: ['number', 'null'],
+            description: 'Valor desta cobrança em reais, como impresso. Ponto decimal (1234.56).',
+          },
+          vencimento: {
+            type: ['string', 'null'],
+            description: 'Vencimento desta cobrança no formato AAAA-MM-DD (no papel vem como DD/MM/AAAA).',
+          },
+          documento: {
+            type: ['string', 'null'],
+            description: 'Número do documento impresso NESTA cobrança (ex.: 144431/2). null se não houver.',
+          },
+        },
+        required: ['valor', 'vencimento', 'documento'],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ['ehBoleto', 'valor', 'vencimento', 'beneficiario', 'beneficiarioFinal', 'documento', 'totalDeCobrancas'],
+  required: ['ehBoleto', 'valor', 'vencimento', 'beneficiario', 'beneficiarioFinal', 'documento', 'totalDeCobrancas', 'outrasCobrancas'],
   additionalProperties: false,
 } as const
 
@@ -126,7 +168,10 @@ const INSTRUCAO =
   'Você está lendo um anexo de e-mail de um fornecedor agrícola. ' +
   'Diga se é um boleto de cobrança e, se for, extraia valor, vencimento e beneficiário exatamente como impressos. ' +
   'Não calcule, não estime e não complete o que estiver ilegível — devolva null no campo. ' +
-  'Se houver mais de um valor, use o valor do documento (o que o pagador deve pagar), não juros, multa ou desconto.'
+  'Se houver mais de um valor, use o valor do documento (o que o pagador deve pagar), não juros, multa ou desconto. ' +
+  'Se o documento for um carnê ou tiver várias cobranças, valor e vencimento são os da primeira a vencer, ' +
+  'e as demais vão em outrasCobrancas, cada uma com o valor, o vencimento e o número do documento impressos nela. ' +
+  'Só liste cobrança que aparece impressa com valor e data: não divida o total, não some meses, não deduza parcelas.'
 
 // Recusa em vez de adivinhar. Um campo faltando aqui vira `null` no fim: quem
 // chama trata como "não é boleto" e o anexo é ignorado, que é o resultado certo
@@ -137,14 +182,18 @@ const INSTRUCAO =
 const nome = (v: unknown): string | null =>
   typeof v === 'string' && v.trim() ? v.trim() : null
 
-export function validarBoletoLido(bruto: any, hojeISO: string): BoletoLido | null {
-  // `=== true`, não apenas verdadeiro: com a string 'false' — que é verdadeira
-  // em JavaScript — a checagem frouxa aceitaria como boleto um documento que o
-  // modelo acabou de dizer que NÃO é.
-  if (bruto?.ehBoleto !== true) return null
+// Teto de cobranças além da primeira. Casa com o `parcelas` máximo (60) da conta
+// avulsa: nenhum carnê real passa disso, e o que passar é leitura estragada.
+export const MAX_OUTRAS_COBRANCAS = 59
 
-  const { valor, vencimento, beneficiario } = bruto
-
+// As travas de dinheiro de UMA cobrança, as mesmas para a primeira e para todas as
+// outras — se cada uma tivesse as suas, a 7ª parcela seria o caminho mais fácil
+// para um valor ou uma data absurdos entrarem.
+function validarCobranca(
+  valor: unknown,
+  vencimento: unknown,
+  hojeISO: string,
+): { valor: number; vencimento: string } | null {
   if (typeof valor !== 'number' || !Number.isFinite(valor) || valor <= 0) return null
   if (valor > VALOR_MAX) return null
   if (typeof vencimento !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(vencimento)) return null
@@ -153,12 +202,57 @@ export function validarBoletoLido(bruto: any, hojeISO: string): BoletoLido | nul
   const dias = diasEntre(hojeISO, vencimento)
   if (!(dias >= -DIAS_PASSADO_MAX && dias <= DIAS_FUTURO_MAX)) return null
 
+  // Arredondado aqui, não no banco: a coluna é NUMERIC(12,2) e arredondaria
+  // 642.226 para 642,23 por conta própria — um centavo de diferença entre o
+  // que o log diz que foi lido e o que a tela mostra, que ninguém explicaria.
+  return { valor: Math.round(valor * 100) / 100, vencimento }
+}
+
+// Cobrança que não passa nas travas é DESCARTADA, não derruba o boleto: a 1ª
+// parcela pode estar perfeita e uma das outras mal lida. O descarte não é
+// silencioso — `totalDeCobrancas` continua dizendo quantas o documento tem, e a
+// tela mostra a diferença ("só 3 de 4 foram lidas"). Repetida (mesmo valor e
+// vencimento, de outra ou da primeira) também sai: é a IA listando a mesma
+// cobrança duas vezes, e criaria duas contas idênticas.
+function lerOutrasCobrancas(
+  bruto: unknown,
+  primeira: { valor: number; vencimento: string },
+  hojeISO: string,
+): CobrancaLida[] {
+  if (!Array.isArray(bruto)) return []
+
+  const chave = (c: { valor: number; vencimento: string }) => `${c.valor}|${c.vencimento}`
+  const vistas = new Set([chave(primeira)])
+  const lidas: CobrancaLida[] = []
+
+  for (const c of bruto) {
+    const ok = validarCobranca(c?.valor, c?.vencimento, hojeISO)
+    if (!ok || vistas.has(chave(ok))) continue
+    vistas.add(chave(ok))
+    lidas.push({ ...ok, documento: nome(c?.documento) })
+    if (lidas.length >= MAX_OUTRAS_COBRANCAS) break
+  }
+
+  // Ordem de vencimento: é a ordem em que o carnê se paga e a que a tela mostra.
+  return lidas.sort((a, b) => a.vencimento.localeCompare(b.vencimento))
+}
+
+export function validarBoletoLido(bruto: any, hojeISO: string): BoletoLido | null {
+  // `=== true`, não apenas verdadeiro: com a string 'false' — que é verdadeira
+  // em JavaScript — a checagem frouxa aceitaria como boleto um documento que o
+  // modelo acabou de dizer que NÃO é.
+  if (bruto?.ehBoleto !== true) return null
+
+  const { beneficiario } = bruto
+
+  const primeira = validarCobranca(bruto.valor, bruto.vencimento, hojeISO)
+  if (!primeira) return null
+
+  const outrasCobrancas = lerOutrasCobrancas(bruto.outrasCobrancas, primeira, hojeISO)
+
   return {
-    // Arredondado aqui, não no banco: a coluna é NUMERIC(12,2) e arredondaria
-    // 642.226 para 642,23 por conta própria — um centavo de diferença entre o
-    // que o log diz que foi lido e o que a tela mostra, que ninguém explicaria.
-    valor: Math.round(valor * 100) / 100,
-    vencimento,
+    valor: primeira.valor,
+    vencimento: primeira.vencimento,
     // O FINAL manda quando existe: é o fornecedor da nota.
     beneficiario: nome(bruto.beneficiarioFinal) ?? nome(beneficiario) ?? 'Fornecedor não identificado',
     // Só preenche quando os dois existem E são diferentes — num boleto comum
@@ -172,9 +266,16 @@ export function validarBoletoLido(bruto: any, hojeISO: string): BoletoLido | nul
     // Na dúvida, 1 — um número de parcelas mal lido não pode recusar um boleto
     // que tem valor e data válidos. O aviso de "tem mais parcelas" é um extra;
     // a conta em si é o que não pode se perder.
-    totalDeCobrancas: Number.isInteger(bruto.totalDeCobrancas) && bruto.totalDeCobrancas > 1
-      ? bruto.totalDeCobrancas
-      : 1,
+    //
+    // Nunca MENOR que o que foi de fato lido: "tem 2 cobranças" ao lado de uma lista
+    // de 3 seria a tela se contradizendo.
+    totalDeCobrancas: Math.max(
+      Number.isInteger(bruto.totalDeCobrancas) && bruto.totalDeCobrancas > 1
+        ? bruto.totalDeCobrancas
+        : 1,
+      1 + outrasCobrancas.length,
+    ),
+    outrasCobrancas,
   }
 }
 
@@ -202,10 +303,12 @@ export async function lerBoletoDoPdf(
     // ~21.333) — 1024 fica bem abaixo disso, então o guard-rail nunca dispara
     // aqui. Achado ao vivo em documentoPdf.ts (18/08/2026), que usa
     // `max_tokens: 32000` e caía nesse guard em todo PDF real — ver o
-    // comentário lá para o caso que quebrou.
+    // comentário lá para o caso que quebrou. Com 4096, continua bem abaixo.
     const resposta = await anthropic.messages.create({
       model:      MODELO,
-      max_tokens: 1024,
+      // Um carnê de dezenas de parcelas lista cada uma (~40 tokens cada). 4096 cobre as
+      // 59 do teto e continua muito abaixo do limite em que o SDK exige streaming.
+      max_tokens: 4096,
       // A leitura é curta e o formato é fechado pelo schema; pensar mais não
       // melhora nada aqui e só custa tempo e token em cima de cada anexo.
       output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },

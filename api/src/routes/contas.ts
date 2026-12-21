@@ -129,6 +129,14 @@ const boletoConfirmadoSchema = z.object({
     cobradoPor:       z.string().nullable(),
     documento:        z.string().nullable(),
     totalDeCobrancas: z.number().int().min(1),
+    // As demais cobranças do documento, como a tela mostrou. O teto casa com
+    // MAX_OUTRAS_COBRANCAS (boletoPdf.ts); passar dele é corpo inválido. Revalidadas
+    // uma a uma no serviço — aqui é só a forma.
+    outrasCobrancas: z.array(z.object({
+      valor:      z.number(),
+      vencimento: z.string(),
+      documento:  z.string().nullable(),
+    })).max(59).default([]),
   }),
 })
 
@@ -223,6 +231,18 @@ contaRoutes.post('/boleto', async (req, res, next) => {
         })
       case 'erro':
         return res.status(500).json({ error: 'Erro ao gravar o boleto.', detalhe: r.mensagem })
+      // Documento com várias cobranças: o resultado de cada uma vai para a tela,
+      // que mostra o que foi criado e o que já existia. 201 se ALGUMA nasceu;
+      // 500 só quando TODAS falharam — falha parcial não é erro de requisição, e
+      // repetir o pedido é seguro (o que já existe não duplica).
+      case 'varias': {
+        const criadas = r.itens.filter(i => i.resultado.status === 'criada').length
+        const falhas  = r.itens.filter(i => i.resultado.status === 'erro').length
+        if (falhas === r.itens.length) {
+          return res.status(500).json({ error: 'Erro ao gravar os boletos.', ...r })
+        }
+        return res.status(criadas > 0 ? 201 : 200).json(r)
+      }
       // `never` obriga o compilador a reclamar quando alguém acrescentar um
       // status ao union (que é montado a partir de TRÊS arquivos) e esquecer
       // deste switch. Sem isto o handler terminava sem responder e o navegador
