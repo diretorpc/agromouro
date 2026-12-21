@@ -3,8 +3,9 @@ import { simpleParser } from 'mailparser'
 import Anthropic from '@anthropic-ai/sdk'
 import { parseXmlNota, nfeJaProcessada, processarNFe, idDaNotaQueLancouGasto } from '../services/nfeProcessor'
 import { lerBoletoDoPdf, type BoletoLido } from '../services/contas/boletoPdf'
-import { gravarBoletoDoPdf } from '../services/contas/gravarBoletoPdf'
-import { hojeSaoPauloISO, reais, ddmm, APP_URL } from '../services/contas/formato'
+import { gravarCobrancasDoPdf, type ResultadoCobrancasPdf } from '../services/contas/gravarCobrancasDoPdf'
+import { montarAvisoBoletoPdf } from '../services/contas/avisoBoletoPdf'
+import { hojeSaoPauloISO, APP_URL } from '../services/contas/formato'
 import { enviarMensagem, getAuthorizedPhones } from '../services/zapi'
 import { supabase } from '../services/supabase'
 
@@ -87,21 +88,15 @@ async function avisarPdfsCortados(
 // manda conferir: é leitura de imagem, não documento fiscal assinado. O envio é
 // engolido em caso de falha — o boleto JÁ está no banco e aparece na tela com a
 // tarja âmbar, então uma Z-API caída não pode derrubar o laço de e-mails.
-async function avisarBoletoLido(boleto: BoletoLido, fazendaCodigo: string): Promise<void> {
-  // Carnê ou nota parcelada: só a PRIMEIRA parcela virou conta. Sem esta linha
-  // as outras venceriam sem nada no sistema — o silêncio exato que a feature
-  // existe para acabar. Achado do Apolo.
-  const parcelas = boleto.totalDeCobrancas > 1
-    ? `\n\n⚠️ *Este documento tem ${boleto.totalDeCobrancas} parcelas* — registrei só a primeira. ` +
-      `Lance as outras à mão em ${APP_URL}/contas`
-    : ''
-
-  const mensagem =
-    `📎 *Boleto lido de um PDF*\n\n` +
-    `${boleto.beneficiario}\n` +
-    `${reais(boleto.valor)} — vence ${ddmm(boleto.vencimento)}\n\n` +
-    `Veio sem XML, então li do papel. Confira valor e data antes de pagar: ${APP_URL}/contas` +
-    parcelas
+async function avisarBoletoLido(
+  boleto: BoletoLido,
+  resultado: ResultadoCobrancasPdf,
+  fazendaCodigo: string,
+): Promise<void> {
+  // O texto (uma linha por parcela, aviso de parcela não lida, de falha e de
+  // repetida) vem de `montarAvisoBoletoPdf`, que tem teste: é a única conferência
+  // que o dono recebe, já que ninguém confirma o que o robô leu.
+  const mensagem = montarAvisoBoletoPdf(boleto, resultado, APP_URL)
 
   for (const phone of getAuthorizedPhones(fazendaCodigo)) {
     try {
@@ -334,21 +329,23 @@ async function rodarCiclo(): Promise<{ lidos: number; falhas: number }> {
 
             if (lido.status === 'nao-boleto') continue
 
-            const gravado = await gravarBoletoDoPdf(lido.boleto, nome, fazenda.id, notaParaBoleto)
+            // TODAS as cobranças do documento, uma conta por vencimento. Antes só a
+            // primeira entrava e o aviso mandava lançar o resto à mão.
+            const gravado = await gravarCobrancasDoPdf(lido.boleto, nome, fazenda.id, notaParaBoleto)
 
-            // Falha de banco na gravação é o mesmo caso da falha de leitura: o
-            // boleto não entrou, então o e-mail não pode ser fechado.
-            if (gravado.status === 'erro') {
-              console.warn(`[BoletoPDF] E-mail ${uid} volta no próximo ciclo: ${gravado.mensagem}`)
+            // Falha de banco em QUALQUER parcela é o mesmo caso da falha de leitura:
+            // o e-mail não pode ser fechado. No ciclo seguinte as que já entraram
+            // voltam como duplicadas (sem barulho) e só as que faltam são criadas.
+            if (gravado.falhas > 0) {
+              console.warn(`[BoletoPDF] E-mail ${uid} volta no próximo ciclo: ${gravado.mensagemErro}`)
               houveFalha = true
               falhasNoCiclo++
-              continue
             }
 
-            // Avisa SÓ quando a conta nasceu de verdade. Duplicata é o caminho
+            // Avisa SÓ quando alguma conta nasceu de verdade. Duplicata é o caminho
             // normal (XML e PDF no mesmo e-mail) e avisar dela seria barulho diário.
-            if (gravado.status === 'criada') {
-              await avisarBoletoLido(lido.boleto, fazenda.codigo)
+            if (gravado.criadas.length > 0) {
+              await avisarBoletoLido(lido.boleto, gravado, fazenda.codigo)
             }
           }
 
