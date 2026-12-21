@@ -22,7 +22,8 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, ApiError } from '@/lib/api'
 import { fmtBRL, fmtDate } from './lista-contas'
-import type { BoletoLidoWeb, NotaSugeridaWeb, PreviewBoletoWeb } from './tipos'
+import type { BoletoLidoWeb, ItemCobrancaWeb, NotaSugeridaWeb, PreviewBoletoWeb } from './tipos'
+import { resumirGravacao } from './resumoBoletos'
 
 // Alinhado com `LIMITE_MB = 8` em api/src/services/contas/boletoPdf.ts — o
 // leitor recusa acima disso. O corpo viaja em base64 (infla ~33%), e
@@ -37,14 +38,29 @@ type Estado =
   | { fase: 'lendo' }
   | { fase: 'escolhendo'; boleto: BoletoLidoWeb; sugestoes: NotaSugeridaWeb[]; nomeArquivo: string; recusa?: string }
   | { fase: 'gravando'; boleto: BoletoLidoWeb; sugestoes: NotaSugeridaWeb[]; nomeArquivo: string }
-  | { fase: 'sucesso'; mensagem: string }
-  | { fase: 'aviso'; mensagem: string }
+  // `linhas`: o resultado de cada cobrança, quando o documento tinha várias.
+  | { fase: 'sucesso'; mensagem: string; titulo?: string; linhas?: string[] }
+  | { fase: 'aviso'; mensagem: string; titulo?: string; linhas?: string[] }
   | { fase: 'erro'; mensagem: string }
 
 // `null` = "nenhuma nota" escolhido de propósito; `undefined` = ainda não
 // escolheu. A diferença importa: sem ela o botão ficaria ativo antes de o dono
 // decidir, e "nenhuma nota" é a opção perigosa.
 type Escolha = string | null | undefined
+
+// Resposta de POST /contas/boleto: `status` do boleto comum, ou 'varias' com o
+// resultado de cada cobrança.
+type RespostaGravar = { status: string; itens?: ItemCobrancaWeb[] }
+
+// Todas as cobranças lidas, na ordem de vencimento: a primeira (que mora em
+// valor/vencimento/documento) e as demais. É a lista que o servidor vai gravar —
+// a tela mostra exatamente isso, para o dono conferir contra o papel antes.
+function cobrancasDe(b: BoletoLidoWeb) {
+  return [
+    { valor: b.valor, vencimento: b.vencimento, documento: b.documento },
+    ...(b.outrasCobrancas ?? []),
+  ]
+}
 
 export function DialogoImportarBoleto({ onGravado }: { onGravado: () => Promise<void> | void }) {
   const [aberto, setAberto] = useState(false)
@@ -94,11 +110,23 @@ export function DialogoImportarBoleto({ onGravado }: { onGravado: () => Promise<
 
     let gravou = false
     try {
-      const r = await api.post<{ status: string }>('/contas/boleto', {
+      const r = await api.post<RespostaGravar>('/contas/boleto', {
         boleto, nomeArquivo, notaFiscalId: escolha,
       })
       gravou = true
-      if (r.status === 'duplicada') {
+      if (r.status === 'varias' && r.itens) {
+        // O texto vem de `resumirGravacao`, que tem teste: é o que impede o dono de
+        // achar que as 4 contas nasceram quando uma falhou.
+        const resumo = resumirGravacao(r.itens)
+        setEstado({
+          fase: resumo.tipo,
+          titulo: resumo.titulo,
+          linhas: resumo.linhas,
+          mensagem: escolha === null
+            ? 'Contas soltas: ao marcar cada uma como paga, o gasto será lançado no Financeiro.'
+            : 'Amarradas à nota escolhida: pagar não vai lançar o gasto de novo no Financeiro.',
+        })
+      } else if (r.status === 'duplicada') {
         setEstado({
           fase: 'aviso',
           mensagem: 'Já existe uma conta com este mesmo valor, vencimento e fornecedor. Nada foi criado — '
@@ -145,6 +173,11 @@ export function DialogoImportarBoleto({ onGravado }: { onGravado: () => Promise<
   }
 
   const podeGravar = estado.fase === 'escolhendo' && escolha !== undefined
+
+  // Quantas contas vão nascer: as cobranças que a leitura trouxe.
+  const lidas = estado.fase === 'escolhendo' || estado.fase === 'gravando'
+    ? cobrancasDe(estado.boleto)
+    : []
 
   return (
     <>
@@ -196,13 +229,39 @@ export function DialogoImportarBoleto({ onGravado }: { onGravado: () => Promise<
                     Cobrança cedida a {estado.boleto.cobradoPor} — é esse nome que vai aparecer no extrato.
                   </p>
                 )}
-                {/* Carnê/nota parcelada: só a 1ª parcela vira conta. Sem este
-                    aviso, 11 parcelas sumiriam sem nada na tela indicando. */}
-                {estado.boleto.totalDeCobrancas > 1 && (
+                {/* Carnê/nota parcelada: TODAS as cobranças lidas viram conta, uma por
+                    vencimento. A lista é o que será gravado — o dono confere valor e
+                    data de cada uma contra o papel (valor e data são lidos por IA). */}
+                {lidas.length > 1 && (
+                  <div className="mt-2 border-t pt-2">
+                    <p className="text-xs font-medium mb-1">
+                      Serão criadas {lidas.length} contas a pagar, uma por vencimento:
+                    </p>
+                    <ul className="text-xs space-y-0.5">
+                      {lidas.map((c, i) => (
+                        <li key={`${c.vencimento}-${i}`} className="flex gap-2">
+                          <span className="tabular-nums text-muted-foreground w-9 shrink-0">{i + 1}/{lidas.length}</span>
+                          <span>
+                            vence {fmtDate(c.vencimento)} · <span className="font-medium tabular-nums">{fmtBRL(c.valor)}</span>
+                            {c.documento ? ` · documento ${c.documento}` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Soma: <span className="font-medium tabular-nums">{fmtBRL(lidas.reduce((s, c) => s + c.valor, 0))}</span>
+                      {' '}— confira com o valor da nota e com o papel antes de criar.
+                    </p>
+                  </div>
+                )}
+                {/* O documento diz ter mais cobranças do que foram lidas com
+                    segurança. Sem este aviso, parcelas sumiriam sem nada na tela. */}
+                {estado.boleto.totalDeCobrancas > lidas.length && (
                   <p className="text-xs text-amber-700 mt-1 flex items-start gap-1">
                     <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" aria-hidden="true" />
-                    Este documento tem {estado.boleto.totalDeCobrancas} cobranças. Só esta vira conta —
-                    as outras precisam ser lançadas à mão.
+                    Este documento tem {estado.boleto.totalDeCobrancas} cobranças, mas só{' '}
+                    {lidas.length === 1 ? 'esta foi lida' : `${lidas.length} foram lidas`} com segurança.
+                    {' '}As outras {estado.boleto.totalDeCobrancas - lidas.length} precisam ser lançadas à mão.
                   </p>
                 )}
               </div>
@@ -296,14 +355,25 @@ export function DialogoImportarBoleto({ onGravado }: { onGravado: () => Promise<
 
           {estado.fase === 'sucesso' && (
             <div className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
-              <p className="font-medium">Conta a pagar pronta.</p>
+              <p className="font-medium">{estado.titulo ?? 'Conta a pagar pronta.'}</p>
+              {estado.linhas && (
+                <ul className="text-xs space-y-0.5 my-1">
+                  {estado.linhas.map(l => <li key={l}>{l}</li>)}
+                </ul>
+              )}
               <p>{estado.mensagem}</p>
             </div>
           )}
 
           {estado.fase === 'aviso' && (
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              {estado.mensagem}
+              {estado.titulo && <p className="font-medium">{estado.titulo}</p>}
+              {estado.linhas && (
+                <ul className="text-xs space-y-0.5 my-1">
+                  {estado.linhas.map(l => <li key={l}>{l}</li>)}
+                </ul>
+              )}
+              <p>{estado.mensagem}</p>
             </div>
           )}
 
@@ -320,7 +390,9 @@ export function DialogoImportarBoleto({ onGravado }: { onGravado: () => Promise<
                   Trocar arquivo
                 </Button>
                 <Button onClick={handleGravar} disabled={!podeGravar}>
-                  {estado.fase === 'gravando' ? 'Gravando…' : 'Criar conta a pagar'}
+                  {estado.fase === 'gravando'
+                    ? 'Gravando…'
+                    : lidas.length > 1 ? `Criar ${lidas.length} contas a pagar` : 'Criar conta a pagar'}
                 </Button>
               </>
             ) : (

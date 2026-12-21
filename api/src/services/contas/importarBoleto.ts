@@ -67,16 +67,13 @@ export type PedidoGravarBoleto = {
   notaFiscalId: string | null
 }
 
-export type ResultadoImportarBoleto =
+// O que acontece com UMA cobrança. Num documento de várias cobranças, cada uma
+// tem o seu resultado — uma pode já existir enquanto as outras são criadas.
+export type ResultadoCobranca =
   | ResultadoBoletoPdf
   // A conta já existia SOLTA e foi amarrada na nota agora. Não é erro nem
   // duplicata: é o conserto do gasto que ia contar duas vezes.
   | { status: 'adotada'; id: string }
-  | { status: 'boleto-invalido' }
-  | { status: 'nota-invalida' }
-  // A nota existe, mas NÃO lançou gasto no Financeiro. Amarrar faria o dinheiro
-  // sumir (ver a tabela verdade em casarNota.ts).
-  | { status: 'nota-sem-gasto' }
   // Já existe conta DESTA NOTA com o mesmo valor e vencimento: é o mesmo boleto,
   // não outra parcela.
   | { status: 'parcela-repetida'; contaId: string }
@@ -87,6 +84,23 @@ export type ResultadoImportarBoleto =
   // Financeiro ao ser paga. Medido em 31/08/2026: 25 das 28 contas soltas da
   // produção são desse tipo. Achado 1 da rodada 2 do Apolo.
   | { status: 'conta-encerrada'; contaId: string; statusConta: string }
+
+export type ItemCobranca = {
+  vencimento: string
+  valor: number
+  resultado: ResultadoCobranca
+}
+
+export type ResultadoImportarBoleto =
+  | ResultadoCobranca
+  | { status: 'boleto-invalido' }
+  | { status: 'nota-invalida' }
+  // A nota existe, mas NÃO lançou gasto no Financeiro. Amarrar faria o dinheiro
+  // sumir (ver a tabela verdade em casarNota.ts).
+  | { status: 'nota-sem-gasto' }
+  // Documento com várias cobranças: o resultado de CADA UMA, na ordem de
+  // vencimento. Só existe quando o documento trouxe mais de uma cobrança lida.
+  | { status: 'varias'; itens: ItemCobranca[] }
 
 function revalidar(boleto: BoletoLido, hojeISO: string): BoletoLido | null {
   return validarBoletoLido(
@@ -102,9 +116,56 @@ function revalidar(boleto: BoletoLido, hojeISO: string): BoletoLido | null {
       beneficiarioFinal: boleto.beneficiario,
       documento: boleto.documento,
       totalDeCobrancas: boleto.totalDeCobrancas,
+      outrasCobrancas: boleto.outrasCobrancas ?? [],
     },
     hojeISO,
   )
+}
+
+/**
+ * Revalida o pedido INTEIRO, e recusa se qualquer cobrança cair.
+ *
+ * `validarBoletoLido` DESCARTA em silêncio a cobrança que não passa (é o certo na
+ * leitura, onde a diferença aparece na tela). Na confirmação seria o oposto: o
+ * dono aprovou N contas, e gravar N-1 sem dizer nada é gravar algo que ele não
+ * viu. Por isso a contagem tem que fechar — se não fechar, o pedido veio
+ * adulterado ou envelheceu (uma data saiu da janela), e nada é gravado.
+ */
+function revalidarPedido(boleto: BoletoLido, hojeISO: string): BoletoLido | null {
+  const lido = revalidar(boleto, hojeISO)
+  if (!lido) return null
+  if (lido.outrasCobrancas.length !== (boleto.outrasCobrancas ?? []).length) return null
+  return lido
+}
+
+/**
+ * Uma conta por cobrança, cada uma como um BoletoLido de cobrança única.
+ *
+ * O NÚMERO DO DOCUMENTO diferencia as contas. A IA costuma ler '144431/1',
+ * '144431/2'...; quando uma cobrança não traz o seu (ou repete o da primeira), o
+ * número da parcela entra no lugar — sem isso as quatro contas ficariam com a
+ * mesma descrição, e no Excel do contador parecem lançamento duplicado.
+ */
+function expandirCobrancas(b: BoletoLido): BoletoLido[] {
+  const outras = b.outrasCobrancas ?? []
+  if (outras.length === 0) return [b]
+
+  const total = Math.max(b.totalDeCobrancas, outras.length + 1)
+  const documentoDa = (indice: number, impresso: string | null): string => {
+    if (impresso && impresso !== b.documento) return impresso
+    return b.documento ? `${b.documento} (${indice + 1}/${total})` : `parcela ${indice + 1}/${total}`
+  }
+
+  return [
+    { ...b, outrasCobrancas: [], documento: b.documento ?? `parcela 1/${total}` },
+    ...outras.map((c, i) => ({
+      ...b,
+      valor: c.valor,
+      vencimento: c.vencimento,
+      documento: documentoDa(i + 1, c.documento),
+      outrasCobrancas: [],
+    })),
+  ]
 }
 
 /** Mesma regra de duas palavras usada no resto do módulo. */
@@ -157,26 +218,20 @@ function podeSerAdotada(c: ContaSolta): boolean {
     && !c.documento_controle_id
 }
 
-export async function gravarBoletoConfirmado(
+type NotaDaFazenda = NonNullable<Awaited<ReturnType<typeof buscarNotaDaFazenda>>>
+
+/**
+ * Grava UMA cobrança, com todas as travas de sempre. As verificações que valem
+ * para o pedido inteiro (nota existe, nota lançou gasto) já foram feitas por
+ * quem chama; aqui ficam as que dependem do valor e do vencimento desta cobrança.
+ */
+async function gravarCobranca(
+  boleto: BoletoLido,
   pedido: PedidoGravarBoleto,
-  hojeISO: string,
+  nota: NotaDaFazenda | null,
   fazendaId: string,
-): Promise<ResultadoImportarBoleto> {
-  const boleto = revalidar(pedido.boleto, hojeISO)
-  if (!boleto) return { status: 'boleto-invalido' }
-
-  if (pedido.notaFiscalId) {
-    // O backend usa service key e IGNORA o RLS: sem esta consulta filtrada por
-    // fazenda, um id de outra propriedade amarraria o boleto lá dentro.
-    const nota = await buscarNotaDaFazenda(pedido.notaFiscalId, fazendaId)
-    if (!nota) return { status: 'nota-invalida' }
-
-    // A trava que o Apolo achou faltando (achado 1) e que já existia do outro
-    // lado do sistema, em `idDaNotaQueLancouGasto`. Amarrar numa nota que não
-    // lançou gasto faz o dinheiro sair do banco sem virar despesa em tela
-    // nenhuma — pior que dobrado, porque dobrado o dono enxerga.
-    if (!nota.lancouGasto) return { status: 'nota-sem-gasto' }
-
+): Promise<ResultadoCobranca> {
+  if (pedido.notaFiscalId && nota) {
     const igual = contaIgualDaNota(nota, boleto)
     if (igual) return { status: 'parcela-repetida', contaId: igual.id }
 
@@ -198,4 +253,48 @@ export async function gravarBoletoConfirmado(
   }
 
   return gravarBoletoDoPdf(boleto, pedido.nomeArquivo, fazendaId, pedido.notaFiscalId)
+}
+
+export async function gravarBoletoConfirmado(
+  pedido: PedidoGravarBoleto,
+  hojeISO: string,
+  fazendaId: string,
+): Promise<ResultadoImportarBoleto> {
+  // ANTES de gravar qualquer coisa: todas as cobranças passam pelas travas. Uma
+  // ruim recusa o pedido inteiro, em vez de gravar as 3 primeiras e travar na 4ª.
+  const boleto = revalidarPedido(pedido.boleto, hojeISO)
+  if (!boleto) return { status: 'boleto-invalido' }
+
+  let nota: NotaDaFazenda | null = null
+  if (pedido.notaFiscalId) {
+    // O backend usa service key e IGNORA o RLS: sem esta consulta filtrada por
+    // fazenda, um id de outra propriedade amarraria o boleto lá dentro.
+    nota = await buscarNotaDaFazenda(pedido.notaFiscalId, fazendaId)
+    if (!nota) return { status: 'nota-invalida' }
+
+    // A trava que o Apolo achou faltando (achado 1) e que já existia do outro
+    // lado do sistema, em `idDaNotaQueLancouGasto`. Amarrar numa nota que não
+    // lançou gasto faz o dinheiro sair do banco sem virar despesa em tela
+    // nenhuma — pior que dobrado, porque dobrado o dono enxerga.
+    if (!nota.lancouGasto) return { status: 'nota-sem-gasto' }
+  }
+
+  const cobrancas = expandirCobrancas(boleto)
+
+  // Boleto comum: o caminho de sempre, com a resposta de sempre.
+  if (cobrancas.length === 1) return gravarCobranca(cobrancas[0], pedido, nota, fazendaId)
+
+  // Várias cobranças, UMA POR UMA e em ordem — não em paralelo: duas gravações
+  // simultâneas na mesma nota disputariam a checagem de duplicata. Uma que
+  // falha não impede as seguintes, e repetir o pedido depois é seguro: o que já
+  // foi criado volta como 'duplicada'/'parcela-repetida' e não nasce de novo.
+  const itens: ItemCobranca[] = []
+  for (const c of cobrancas) {
+    itens.push({
+      vencimento: c.vencimento,
+      valor: c.valor,
+      resultado: await gravarCobranca(c, pedido, nota, fazendaId),
+    })
+  }
+  return { status: 'varias', itens }
 }
